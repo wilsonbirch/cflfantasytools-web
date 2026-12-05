@@ -34,7 +34,10 @@ export async function getViewer(
 export async function requireUser(request: Request, url: URL) {
     const result = await getViewer(request)
     if (!result.viewer) {
-        throw redirect(`/login?redirectTo=${encodeURIComponent(url.pathname + url.search)}`)
+        // headers carry the Set-Cookie that clears a session whose refresh died.
+        throw redirect(`/login?redirectTo=${encodeURIComponent(url.pathname + url.search)}`, {
+            headers: result.headers,
+        })
     }
     return { ...result, viewer: result.viewer }
 }

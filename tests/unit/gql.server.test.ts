@@ -13,7 +13,7 @@ vi.stubGlobal('fetch', fetchMock)
 
 process.env.SESSION_SECRET = 'test-session-secret'
 
-const { GraphQLRequestError, gqlAnonymous, gqlAsViewer, tokensFrom } =
+const { API_TIMEOUT_MS, GraphQLRequestError, gqlAnonymous, gqlAsViewer, tokensFrom } =
     await import('~/lib/gql.server')
 const { commitSession, getSession } = await import('~/lib/session.server')
 
@@ -251,6 +251,27 @@ describe('errors throw', () => {
         fetchMock.mockRejectedValue(down)
         await expect(gqlAnonymous('{ isUp }')).rejects.toBe(down)
     })
+
+    it('aborts a hung api call after API_TIMEOUT_MS', async () => {
+        // Node's AbortSignal.timeout ignores fake timers, so shorten the real one.
+        const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(5))
+        try {
+            // A fetch that never answers, except to its abort signal.
+            fetchMock.mockImplementation(
+                (_url, init) =>
+                    new Promise((_resolve, reject) => {
+                        const signal = init?.signal
+                        signal?.addEventListener('abort', () => reject(signal.reason))
+                    }),
+            )
+            const err = await rejection(gqlAnonymous('{ isUp }'))
+            expect((err as Error).name).toBe('TimeoutError')
+            expect(timeout).toHaveBeenCalledWith(API_TIMEOUT_MS)
+        } finally {
+            timeout.mockRestore()
+        }
+    })
 })
 
 describe('tokensFrom', () => {
@@ -335,8 +356,8 @@ describe('gqlAsViewer', () => {
         expect(bearer).toEqual(['Bearer a2', 'Bearer a2'])
     })
 
-    // rotate() relies on the client throwing to destroy a dead session. Each
-    // way the Refresh mutation can fail must end the same way.
+    // Only the api refusing the refresh token (code UNAUTHENTICATED) ends the
+    // session; each way it can say so must end the same way.
     const deadRefresh: [string, () => Promise<Response>][] = [
         [
             'a GraphQL error (revoked or reused token)',
@@ -364,15 +385,13 @@ describe('gqlAsViewer', () => {
                             accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
                         },
                     },
-                    errors: [{ message: 'Refresh token is invalid or expired' }],
+                    errors: [
+                        {
+                            message: 'Refresh token is invalid or expired',
+                            extensions: { code: 'UNAUTHENTICATED' },
+                        },
+                    ],
                 }),
-        ],
-        ['an HTTP 500', async () => reply('Internal Server Error', 500, 'text/plain')],
-        [
-            'a network failure',
-            async () => {
-                throw new TypeError('fetch failed')
-            },
         ],
     ]
     it.each(deadRefresh)(
@@ -396,6 +415,64 @@ describe('gqlAsViewer', () => {
             expect(calls).toHaveLength(2)
             expect(calls[0].body.operationName).toBe('Refresh')
             expect(bearerOf(calls[1])).toBeNull()
+        },
+    )
+
+    // Failures that say nothing about the token must not sign the user out.
+    const transientRefresh: [string, () => Promise<Response>][] = [
+        ['an HTTP 500', async () => reply('Internal Server Error', 500, 'text/plain')],
+        [
+            'a network failure',
+            async () => {
+                throw new TypeError('fetch failed')
+            },
+        ],
+        [
+            'a timeout',
+            async () => {
+                throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+            },
+        ],
+        [
+            // yoga's masked resolver crash (a database outage, say): no code.
+            'an unexpected api error',
+            async () => reply({ data: null, errors: [{ message: 'Unexpected error.' }] }),
+        ],
+    ]
+    it.each(transientRefresh)(
+        'keeps the session and throws when refresh fails with %s, then retries',
+        async (label, refreshResponse) => {
+            fetchMock.mockImplementationOnce(refreshResponse)
+            const req = await requestWithTokens({
+                accessToken: 'a1',
+                refreshToken: `r-flaky-${label}`,
+                accessTokenExpiresAt: 0,
+            })
+            // No Set-Cookie can reach the browser from a throw, so the cookie stays.
+            await expect(gqlAsViewer(req, '{ me { email } }')).rejects.toBeDefined()
+            expect(sent()).toHaveLength(1)
+
+            // The next request rotates again instead of joining the failed one.
+            fetchMock.mockImplementation(async (_url, init) =>
+                new Headers(init?.headers).has('authorization')
+                    ? reply({ data: { me: { email: 'x' } } })
+                    : reply({
+                          data: {
+                              refresh: {
+                                  accessToken: 'a2',
+                                  refreshToken: 'r2',
+                                  accessTokenExpiresAt: new Date(
+                                      Date.now() + 600_000,
+                                  ).toISOString(),
+                              },
+                          },
+                      }),
+            )
+            const { data, headers } = await gqlAsViewer(req, '{ me { email } }')
+            expect(data).toEqual({ me: { email: 'x' } })
+            expect(headers).toEqual({ 'Set-Cookie': expect.stringContaining('_session=') })
+            expect(sent()[1].body.operationName).toBe('Refresh')
+            expect(bearerOf(sent()[2])).toBe('Bearer a2')
         },
     )
 })

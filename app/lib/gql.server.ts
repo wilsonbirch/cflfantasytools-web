@@ -15,6 +15,9 @@ const endpoint = process.env.API_GRAPHQL_URL ?? 'http://localhost:4000/graphql'
 /** Refresh when the access token has less than this left. */
 const REFRESH_SKEW_MS = 60_000
 
+/** Give up on an api call after this, so a hung api cannot hang SSR. */
+export const API_TIMEOUT_MS = 10_000
+
 export type GqlResult<T> = {
     data: T
     /**
@@ -38,7 +41,8 @@ export type GraphQLErrorEntry = {
 /**
  * Thrown for every failed operation: a non-empty `errors` array (even with
  * `data` alongside), a non-2xx status, or a body that is not a GraphQL JSON
- * result. A network failure from `fetch` itself propagates as-is.
+ * result. A network failure from `fetch` itself, or the API_TIMEOUT_MS
+ * TimeoutError, propagates as-is.
  *
  * The shape follows graphql-request's ClientError, which this replaced, so
  * `err.response.errors[0].extensions.code` reads the same. Unlike ClientError,
@@ -108,6 +112,7 @@ async function send<T, V>(
         method: 'POST',
         headers: { ...headers, accept: ACCEPT, 'content-type': 'application/json' },
         body: JSON.stringify({ ...req, variables }),
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
     })
     const body = await res.text()
     const base = { status: res.status, headers: res.headers, body }
@@ -197,6 +202,11 @@ type Fresh = { tokens: SessionTokens | null; setCookie?: string }
 // resolved still joins it instead of presenting the burnt token.
 const inflight = new Map<string, Promise<Fresh>>()
 
+/** The api refused the refresh token itself (unknown, expired, revoked or reused). */
+const isRefreshRejected = (e: unknown) =>
+    e instanceof GraphQLRequestError &&
+    !!e.response.errors?.some((err) => err.extensions?.code === 'UNAUTHENTICATED')
+
 async function rotate(request: Request, refreshToken: string): Promise<Fresh> {
     const session = await getSession(request)
     try {
@@ -204,9 +214,15 @@ async function rotate(request: Request, refreshToken: string): Promise<Fresh> {
         const tokens = tokensFrom(refresh)
         session.set('tokens', tokens)
         return { tokens, setCookie: await commitSession(session) }
-    } catch {
-        // Revoked or reused: the session is dead. Fall back to anonymous and
-        // clear the cookie so the next request does not try again.
+    } catch (e) {
+        // Anything else (network, 5xx, timeout): keep the cookie and let the
+        // caller's error boundary show the failure.
+        // shortcut: if the api rotated but its answer was lost (a timeout), the
+        // retry presents a spent token and the api signs the user out then.
+        // Upgrade: an api-side grace window for the previous token.
+        if (!isRefreshRejected(e)) throw e
+        // The session is dead. Fall back to anonymous and clear the cookie so
+        // the next request does not try again.
         return { tokens: null, setCookie: await destroySession(session) }
     }
 }
@@ -216,12 +232,17 @@ async function freshTokens(request: Request): Promise<Fresh> {
     if (!tokens) return { tokens: null }
     if (tokens.accessTokenExpiresAt - Date.now() > REFRESH_SKEW_MS) return { tokens }
 
-    let pending = inflight.get(tokens.refreshToken)
-    if (!pending) {
-        pending = rotate(request, tokens.refreshToken)
-        inflight.set(tokens.refreshToken, pending)
-        setTimeout(() => inflight.delete(tokens.refreshToken), 30_000)
+    const key = tokens.refreshToken
+    const joined = inflight.get(key)
+    if (joined) return joined
+    const pending = rotate(request, key)
+    inflight.set(key, pending)
+    const forget = () => {
+        if (inflight.get(key) === pending) inflight.delete(key)
     }
+    // A failed rotation is not shared for long: the next request retries it.
+    pending.catch(forget)
+    setTimeout(forget, 30_000)
     return pending
 }
 
