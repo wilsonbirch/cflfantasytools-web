@@ -29,6 +29,16 @@ describe('requireUser', () => {
         expect(err.headers.get('Location')).toBe('/login?redirectTo=%2Faccount%3Ftab%3Demail')
     })
 
+    it('clears a dead session cookie on the redirect to login', async () => {
+        // What gqlAsViewer returns when the api refused the refresh token.
+        const clear = '_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
+        mocked.mockResolvedValueOnce({ data: { me: null }, headers: { 'Set-Cookie': clear } })
+        const err = await requireUser(await signedIn(), new URL('http://x/account')).catch((e) => e)
+        expect(err).toBeInstanceOf(Response)
+        expect(err.headers.get('Location')).toBe('/login?redirectTo=%2Faccount')
+        expect(err.headers.get('Set-Cookie')).toBe(clear)
+    })
+
     it('returns the viewer when me resolves', async () => {
         mocked.mockResolvedValueOnce({ data: { me: { email: 'a@b.c', role: 'USER' } } })
         await expect(
