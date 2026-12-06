@@ -2,6 +2,10 @@
 
 @theme {
     --font-sans: 'Inter', 'system-ui', 'sans-serif';
-    /* Brand blue #0066ff in OKLCH (was the v2 primary/focus color). */
-    --color-accent: oklch(58.06% 0.2476 257.5);
+}
+
+/* Brand blue #0066ff, as hex: its OKLCH form is out of sRGB gamut and rendered as #006eff.
+   HeroUI 3 components read `--accent`, and its theme maps `--color-accent` to it. */
+:root {
+    --accent: #0066ff;
 }
