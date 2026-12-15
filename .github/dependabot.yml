@@ -90,9 +90,8 @@ updates:
       # dependency's peer range excludes it — the PR fails `npm ci` with
       # ERESOLVE and nothing short of overrides gets it through. Each names
       # what unblocks it; delete the entry once that ships. Majors are NOT
-      # blocked wholesale, as the API config does: this repo is still on
-      # typescript 5.x while the API runs 6.x, so the next major there is one
-      # we want.
+      # blocked wholesale, as the API config does: a major that installs
+      # cleanly is one we want to hear about.
       ignore:
           # eslint 10 (#32, checked 2026-11-10): eslint-plugin-import 2.32.0,
           # eslint-plugin-react 7.37.5 and eslint-plugin-jsx-a11y 6.10.2 all
@@ -106,18 +105,14 @@ updates:
             update-types: ['version-update:semver-major']
           - dependency-name: '@eslint/js'
             update-types: ['version-update:semver-major']
-      #
-      # typescript 7 IS known-blocked: it is the native compiler rewrite and
-      # typescript-eslint hard-caps its peer range below it, so `npm ci`
-      # ERESOLVEs rather than merely warning. Add this entry to the ignore
-      # list above once this repo reaches 6.x, rather than now — today it
-      # would also hold back 6.x:
-      #
-      #     - dependency-name: 'typescript'
-      #       update-types: ['version-update:semver-major']
-      #
-      # Until then a typescript 7 PR will simply fail CI at install, which is
-      # informative rather than harmful.
+          # typescript 7 (#44, held since 2026-11-11): typescript-eslint 8.76.0
+          # peers on typescript <6.1.0 and throws "does not support TS 7.0" at
+          # load, so `npm ci` ERESOLVEs. Unblocks when typescript-eslint ships
+          # TS 7 support (typescript-eslint/typescript-eslint#10940). Until
+          # then TS 7 can only come in side by side with TS 6 (an
+          # @typescript/native alias), a manual change.
+          - dependency-name: 'typescript'
+            update-types: ['version-update:semver-major']
 
     - package-ecosystem: 'github-actions'
       directory: '/'
