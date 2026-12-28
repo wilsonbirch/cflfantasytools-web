@@ -105,14 +105,18 @@ updates:
             update-types: ['version-update:semver-major']
           - dependency-name: '@eslint/js'
             update-types: ['version-update:semver-major']
-          # typescript 7 (#44, held since 2026-11-11): typescript-eslint 8.76.0
-          # peers on typescript <6.1.0 and throws "does not support TS 7.0" at
-          # load, so `npm ci` ERESOLVEs. Unblocks when typescript-eslint ships
-          # TS 7 support (typescript-eslint/typescript-eslint#10940). Until
-          # then TS 7 can only come in side by side with TS 6 (an
-          # @typescript/native alias), a manual change.
+          # `typescript` is an alias for TS 6 (@typescript/typescript6), and tsc
+          # itself is TS 7, from the @typescript/native alias. The TS 6 half
+          # stays because these tools load the compiler API that TS 7 dropped:
+          # typescript-eslint (8.77.0 still peers on typescript <6.1.0; watch
+          # typescript-eslint/typescript-eslint#13457), eslint-plugin-import,
+          # and the cosmiconfig 8/9 that loads codegen.ts. Drop the alias once
+          # all three work without it.
           - dependency-name: 'typescript'
             update-types: ['version-update:semver-major']
+          # Dependabot skips npm: aliases (dependabot-core#15847), so bump
+          # `typescript` and `@typescript/native` by hand, patches included. A
+          # TS 7 minor can add type errors (7.1 did).
 
     - package-ecosystem: 'github-actions'
       directory: '/'
